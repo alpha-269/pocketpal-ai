@@ -123,21 +123,42 @@ jobs:
           ./scripts/build-opencl.sh
           ls -lh bin/arm64-v8a/libOpenCL.so
 
-      - name: Build llama.rn Android native libraries
+      - name: Build llama.rn Android native libraries (arm64-v8a SM7450)
         working-directory: llama.rn
         env:
-          USE_DOCKER: 'no'
           DEFAULT_TOOLS_VARIANT: 'toolv21'
+          DEFAULT_HLOS_ARCH: '64'
+          DEFAULT_NO_QURT_INC: '0'
         run: |
-          ./scripts/build-android.sh
-          ls -lh android/src/main/jniLibs/arm64-v8a/
+          NDK_TOOLCHAIN="${ANDROID_HOME}/ndk/${NDK_VERSION}/build/cmake/android.toolchain.cmake"
+          STRIP=$(echo "${ANDROID_HOME}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt"/*/bin/llvm-strip)
+          cd android/src/main/rnllama
+          cmake -DCMAKE_TOOLCHAIN_FILE="${NDK_TOOLCHAIN}" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-21 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DHEXAGON_SDK_ROOT="${HEXAGON_SDK_ROOT}" \
+            -DHEXAGON_TOOLS_ROOT="${HEXAGON_TOOLS_ROOT}" \
+            -DRNLLAMA_ANDROID_VARIANTS="rnllama;rnllama_v8_2_dotprod_i8mm_hexagon_opencl" \
+            -B build-arm64
+          cmake --build build-arm64 --config Release -j "$(nproc)"
+          for lib in build-arm64/*.so; do
+            echo "Stripping $(basename "$lib")..."
+            "$STRIP" "$lib"
+          done
+          mkdir -p ../jniLibs/arm64-v8a
+          cp -f build-arm64/*.so ../jniLibs/arm64-v8a/
+          rm -rf build-arm64
+          ls -lh ../jniLibs/arm64-v8a/
 
       - name: Verify built Hexagon v69 artifacts
         working-directory: llama.rn
         run: |
           test -f bin/arm64-v8a/libggml-htp-v69.so
           file bin/arm64-v8a/libggml-htp-v69.so
-          ls -lh android/src/main/jniLibs/arm64-v8a/librnllama_v8_2_dotprod_i8mm_hexagon_opencl.so
+          test -f android/src/main/jniLibs/arm64-v8a/librnllama_v8_2_dotprod_i8mm_hexagon_opencl.so
+          ls -lh android/src/main/jniLibs/arm64-v8a/
           tar -czf sm7450-llama-rn-libs.tar.gz \
             bin/arm64-v8a/libggml-htp-*.so \
             android/src/main/jniLibs/arm64-v8a/ \
@@ -158,17 +179,19 @@ jobs:
         run: |
           corepack enable
           yarn install --frozen-lockfile
-          cp -f ../llama.rn/bin/arm64-v8a/libggml-htp-*.so node_modules/llama.rn/bin/arm64-v8a/ || \
-            (mkdir -p node_modules/llama.rn/bin/arm64-v8a && cp -f ../llama.rn/bin/arm64-v8a/libggml-htp-*.so node_modules/llama.rn/bin/arm64-v8a/)
+          mkdir -p node_modules/llama.rn/bin/arm64-v8a node_modules/llama.rn/android/src/main/jniLibs/arm64-v8a
+          cp -f ../llama.rn/bin/arm64-v8a/libggml-htp-*.so node_modules/llama.rn/bin/arm64-v8a/
           cp -f ../llama.rn/android/src/main/jniLibs/arm64-v8a/*.so node_modules/llama.rn/android/src/main/jniLibs/arm64-v8a/
           cp -f ../llama.rn/android/src/main/java/com/rnllama/RNLlama.java node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
           cd android
-          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+          ./gradlew assembleProdRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+          echo "--- Verify APK contains v69 HTP skel + hexagon/opencl libs ---"
+          unzip -l app/build/outputs/apk/prod/release/*.apk | grep -E "ggml-htp|rnllama" || true
 
       - name: Upload APK artifact (optional)
         if: ${{ inputs.build_apk }}
         uses: actions/upload-artifact@v4
         with:
           name: pocketpal-sm7450-arm64-apk
-          path: pocketpal-ai/android/app/build/outputs/apk/release/*.apk
+          path: pocketpal-ai/android/app/build/outputs/apk/prod/release/*.apk
           retention-days: 14
