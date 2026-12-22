@@ -18,6 +18,11 @@ on:
         required: false
         default: false
         type: boolean
+      skip_standalone_libs:
+        description: Skip standalone librnllama build (use when only building the APK, avoids compiling twice)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -124,6 +129,7 @@ jobs:
           ls -lh bin/arm64-v8a/libOpenCL.so
 
       - name: Build llama.rn Android native libraries (arm64-v8a SM7450)
+        if: ${{ !inputs.skip_standalone_libs }}
         working-directory: llama.rn
         env:
           DEFAULT_TOOLS_VARIANT: 'toolv21'
@@ -153,6 +159,7 @@ jobs:
           ls -lh ../jniLibs/arm64-v8a/
 
       - name: Verify built Hexagon v69 artifacts
+        if: ${{ !inputs.skip_standalone_libs }}
         working-directory: llama.rn
         run: |
           test -f bin/arm64-v8a/libggml-htp-v69.so
@@ -165,6 +172,7 @@ jobs:
             android/src/main/java/com/rnllama/RNLlama.java
 
       - name: Upload native NPU libraries artifact
+        if: ${{ !inputs.skip_standalone_libs }}
         uses: actions/upload-artifact@v4
         with:
           name: sm7450-hexagon-v69-libs
@@ -176,13 +184,31 @@ jobs:
       - name: Build PocketPal AI APK (optional)
         if: ${{ inputs.build_apk }}
         working-directory: pocketpal-ai
+        env:
+          ORG_GRADLE_PROJECT_rnllamaBuildFromSource: 'true'
+          ORG_GRADLE_PROJECT_rnllamaVariants: 'rnllama,rnllama_v8_2_dotprod_i8mm_hexagon_opencl'
         run: |
           corepack enable
           yarn install --frozen-lockfile
-          mkdir -p node_modules/llama.rn/bin/arm64-v8a node_modules/llama.rn/android/src/main/jniLibs/arm64-v8a
+          echo "--- Syncing SM7450 Hexagon v69 files & HTP artifacts into node_modules/llama.rn ---"
+          mkdir -p node_modules/llama.rn/bin/arm64-v8a \
+                   node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/v73
           cp -f ../llama.rn/bin/arm64-v8a/libggml-htp-*.so node_modules/llama.rn/bin/arm64-v8a/
-          cp -f ../llama.rn/android/src/main/jniLibs/arm64-v8a/*.so node_modules/llama.rn/android/src/main/jniLibs/arm64-v8a/
-          cp -f ../llama.rn/android/src/main/java/com/rnllama/RNLlama.java node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
+          cp -f ../llama.rn/bin/arm64-v8a/libOpenCL.so node_modules/llama.rn/bin/arm64-v8a/
+          cp -f ../llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/v73/* \
+                node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/v73/
+          cp -f ../llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-v69-compat.h \
+                node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-v69-compat.h
+          cp -f ../llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h \
+                node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
+          cp -f ../llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp \
+                node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+          cp -f ../llama.rn/android/src/main/java/com/rnllama/RNLlama.java \
+                node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
+          echo "--- Restricting app abiFilters to arm64-v8a ---"
+          sed -i 's/abiFilters "arm64-v8a", "x86_64"/abiFilters "arm64-v8a"/' android/app/build.gradle
+          grep -n "abiFilters" android/app/build.gradle
+          echo "--- Building prodRelease APK (arm64-v8a only) ---"
           cd android
           ./gradlew assembleProdRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
           echo "--- Verify APK contains v69 HTP skel + hexagon/opencl libs ---"
