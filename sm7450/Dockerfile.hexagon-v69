@@ -1,0 +1,58 @@
+# Reproducible x86_64 Docker environment for building llama.rn Hexagon v69 (SM7450)
+# Usage (from repository root on an x86_64 Linux/macOS/WSL2 host):
+#   docker build -f sm7450/Dockerfile.hexagon-v69 -t pocketpal-sm7450-hexagon .
+#   docker run --rm -v "$PWD/out:/out" pocketpal-sm7450-hexagon
+
+FROM ubuntu:24.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG HEXAGON_SDK_VERSION=6.7.0.0
+ARG HEXAGON_TOOLS_VERSION=21.0.04
+ARG NDK_VERSION=27.3.13750724
+ARG LLAMA_RN_TAG=v0.13.0-rc.11
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash ca-certificates cmake curl file git make ninja-build \
+    openjdk-17-jdk-headless python3 unzip xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Android cmdline-tools + NDK
+ENV ANDROID_HOME=/opt/android-sdk
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" && \
+    curl -fL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline.zip && \
+    unzip -q /tmp/cmdline.zip -d "${ANDROID_HOME}/cmdline-tools" && \
+    mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" && \
+    rm -f /tmp/cmdline.zip && \
+    yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}" > /dev/null
+
+# Install Qualcomm Hexagon SDK
+ENV HEXAGON_SDK_ROOT=/opt/hexagon/${HEXAGON_SDK_VERSION}
+ENV HEXAGON_TOOLS_ROOT=${HEXAGON_SDK_ROOT}/tools/HEXAGON_Tools/${HEXAGON_TOOLS_VERSION}
+ENV DEFAULT_TOOLS_VARIANT=toolv21
+ENV DEFAULT_HLOS_ARCH=64
+ENV DEFAULT_NO_QURT_INC=0
+RUN mkdir -p /opt/hexagon && \
+    curl -fL "https://github.com/snapdragon-toolchain/hexagon-sdk/releases/download/v${HEXAGON_SDK_VERSION}/hexagon-sdk-v${HEXAGON_SDK_VERSION}-amd64-lnx.tar.xz" \
+      -o /tmp/hexagon-sdk.tar.xz && \
+    tar -xaf /tmp/hexagon-sdk.tar.xz -C /opt/hexagon && \
+    rm -f /tmp/hexagon-sdk.tar.xz
+
+WORKDIR /work
+COPY sm7450/patches/llama.rn-sm7450-v69.patch /tmp/llama.rn-sm7450-v69.patch
+
+RUN git clone --depth 1 --branch "${LLAMA_RN_TAG}" https://github.com/mybigday/llama.rn.git /work/llama.rn && \
+    cd /work/llama.rn && \
+    git apply /tmp/llama.rn-sm7450-v69.patch
+
+CMD ["bash", "-lc", "\
+  set -euo pipefail && \
+  cd /work/llama.rn && \
+  USE_DOCKER=no HTP_DSP_VERSIONS='${HTP_DSP_VERSIONS:-v69 v73}' ./scripts/build-hexagon-htp.sh && \
+  ./scripts/build-opencl.sh && \
+  ./scripts/build-android.sh && \
+  mkdir -p /out && \
+  cp -f bin/arm64-v8a/libggml-htp-*.so /out/ && \
+  cp -rf android/src/main/jniLibs/arm64-v8a /out/jniLibs-arm64-v8a && \
+  cp -f android/src/main/java/com/rnllama/RNLlama.java /out/RNLlama.java && \
+  ls -lh /out/ \
+"]

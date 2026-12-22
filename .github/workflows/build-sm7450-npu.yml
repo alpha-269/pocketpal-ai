@@ -1,0 +1,174 @@
+name: Build SM7450 Hexagon v69 NPU
+
+on:
+  workflow_dispatch:
+    inputs:
+      htp_dsp_versions:
+        description: Space-separated Hexagon DSP versions to compile (keep v73 for host QAIC stub)
+        required: false
+        default: 'v69 v73'
+        type: string
+      disable_werror:
+        description: Pass -Wno-error when compiling HTP skels (useful if v69 headers emit warnings)
+        required: false
+        default: false
+        type: boolean
+      build_apk:
+        description: Also build PocketPal AI arm64-v8a APK with the custom llama.rn native libs
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: '27.3.13750724'
+  HEXAGON_SDK_VERSION: '6.7.0.0'
+  HEXAGON_TOOLS_VERSION: '21.0.04'
+  LLAMA_RN_TAG: 'v0.13.0-rc.11'
+
+jobs:
+  build-hexagon-v69:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Maximize free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
+          df -h
+
+      - name: Checkout PocketPal AI
+        uses: actions/checkout@v4
+        with:
+          path: pocketpal-ai
+
+      - name: Checkout llama.rn (${{ env.LLAMA_RN_TAG }})
+        uses: actions/checkout@v4
+        with:
+          repository: mybigday/llama.rn
+          ref: ${{ env.LLAMA_RN_TAG }}
+          path: llama.rn
+
+      - name: Apply SM7450 v69 patch to llama.rn
+        working-directory: llama.rn
+        run: |
+          git apply --check ../pocketpal-ai/sm7450/patches/llama.rn-sm7450-v69.patch
+          git apply ../pocketpal-ai/sm7450/patches/llama.rn-sm7450-v69.patch
+          git status --short
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Node.js 22.21.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.21.0'
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build xz-utils curl python3
+
+      - name: Install Android NDK ${{ env.NDK_VERSION }}
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}" > /dev/null
+          ls -la "${ANDROID_HOME}/ndk/${NDK_VERSION}"
+
+      - name: Cache Hexagon SDK ${{ env.HEXAGON_SDK_VERSION }}
+        id: hexagon-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.hexagon-sdk/${{ env.HEXAGON_SDK_VERSION }}
+          key: hexagon-sdk-${{ env.HEXAGON_SDK_VERSION }}-linux-x64
+
+      - name: Download Hexagon SDK ${{ env.HEXAGON_SDK_VERSION }}
+        if: steps.hexagon-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.hexagon-sdk"
+          curl -fL --retry 3 \
+            "https://github.com/snapdragon-toolchain/hexagon-sdk/releases/download/v${HEXAGON_SDK_VERSION}/hexagon-sdk-v${HEXAGON_SDK_VERSION}-amd64-lnx.tar.xz" \
+            -o /tmp/hexagon-sdk.tar.xz
+          tar -xaf /tmp/hexagon-sdk.tar.xz -C "$HOME/.hexagon-sdk"
+          rm -f /tmp/hexagon-sdk.tar.xz
+
+      - name: Inspect Hexagon SDK v69 toolchain support
+        run: |
+          SDK_ROOT="$HOME/.hexagon-sdk/${HEXAGON_SDK_VERSION}"
+          echo "HEXAGON_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "HEXAGON_TOOLS_ROOT=$SDK_ROOT/tools/HEXAGON_Tools/${HEXAGON_TOOLS_VERSION}" >> "$GITHUB_ENV"
+          echo "--- QuRT compute dirs ---"
+          ls -la "$SDK_ROOT/rtos/qurt/" || true
+          echo "--- Hexagon target libs ---"
+          ls -la "$SDK_ROOT/tools/HEXAGON_Tools/${HEXAGON_TOOLS_VERSION}/Tools/target/hexagon/lib/" || true
+          echo "--- v69 check ---"
+          find "$SDK_ROOT" -maxdepth 4 -iname "*v69*" | head -n 40 || true
+
+      - name: Build Hexagon HTP skels (including v69)
+        working-directory: llama.rn
+        env:
+          USE_DOCKER: 'no'
+          DEFAULT_TOOLS_VARIANT: 'toolv21'
+          HTP_DSP_VERSIONS: ${{ inputs.htp_dsp_versions }}
+          HEXAGON_HTP_DISABLE_WERROR: ${{ inputs.disable_werror && '1' || '0' }}
+        run: |
+          ./scripts/build-hexagon-htp.sh
+          ls -lh bin/arm64-v8a/libggml-htp-*.so
+
+      - name: Build OpenCL ICD link stub
+        working-directory: llama.rn
+        run: |
+          ./scripts/build-opencl.sh
+          ls -lh bin/arm64-v8a/libOpenCL.so
+
+      - name: Build llama.rn Android native libraries
+        working-directory: llama.rn
+        env:
+          USE_DOCKER: 'no'
+          DEFAULT_TOOLS_VARIANT: 'toolv21'
+        run: |
+          ./scripts/build-android.sh
+          ls -lh android/src/main/jniLibs/arm64-v8a/
+
+      - name: Verify built Hexagon v69 artifacts
+        working-directory: llama.rn
+        run: |
+          test -f bin/arm64-v8a/libggml-htp-v69.so
+          file bin/arm64-v8a/libggml-htp-v69.so
+          ls -lh android/src/main/jniLibs/arm64-v8a/librnllama_v8_2_dotprod_i8mm_hexagon_opencl.so
+          tar -czf sm7450-llama-rn-libs.tar.gz \
+            bin/arm64-v8a/libggml-htp-*.so \
+            android/src/main/jniLibs/arm64-v8a/ \
+            android/src/main/java/com/rnllama/RNLlama.java
+
+      - name: Upload native NPU libraries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sm7450-hexagon-v69-libs
+          path: |
+            llama.rn/bin/arm64-v8a/libggml-htp-*.so
+            llama.rn/sm7450-llama-rn-libs.tar.gz
+          retention-days: 14
+
+      - name: Build PocketPal AI APK (optional)
+        if: ${{ inputs.build_apk }}
+        working-directory: pocketpal-ai
+        run: |
+          corepack enable
+          yarn install --frozen-lockfile
+          cp -f ../llama.rn/bin/arm64-v8a/libggml-htp-*.so node_modules/llama.rn/bin/arm64-v8a/ || \
+            (mkdir -p node_modules/llama.rn/bin/arm64-v8a && cp -f ../llama.rn/bin/arm64-v8a/libggml-htp-*.so node_modules/llama.rn/bin/arm64-v8a/)
+          cp -f ../llama.rn/android/src/main/jniLibs/arm64-v8a/*.so node_modules/llama.rn/android/src/main/jniLibs/arm64-v8a/
+          cp -f ../llama.rn/android/src/main/java/com/rnllama/RNLlama.java node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
+          cd android
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: Upload APK artifact (optional)
+        if: ${{ inputs.build_apk }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketpal-sm7450-arm64-apk
+          path: pocketpal-ai/android/app/build/outputs/apk/release/*.apk
+          retention-days: 14

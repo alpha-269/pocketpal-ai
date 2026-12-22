@@ -26,7 +26,15 @@ const HEXAGON_VERSION_MAP: Record<
     displayName: 'Hexagon 690',
   },
   '730': {
-    socs: ['Snapdragon 888', 'Snapdragon 8 Gen 1', 'SM8350', 'SM8450'],
+    // SM7450 (Snapdragon 7 Gen 1) shares the Hexagon v69 DSP arch with SM8450.
+    socs: [
+      'Snapdragon 888',
+      'Snapdragon 8 Gen 1',
+      'Snapdragon 7 Gen 1',
+      'SM8350',
+      'SM8450',
+      'SM7450',
+    ],
     displayName: 'Hexagon 730',
   },
   '750': {
